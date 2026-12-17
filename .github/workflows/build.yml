@@ -1,0 +1,59 @@
+name: Build & Verify extDB4 (Win64 + Linux64)
+
+on:
+  push:
+    branches: [ release, main, master ]
+  pull_request:
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure CMake (Win64)
+        run: cmake -S . -B build-win64 -G "Visual Studio 17 2022" -A x64
+
+      - name: Build extDB4_x64.dll & Tests
+        run: cmake --build build-win64 --config Release --parallel
+
+      - name: Run Native Unit Tests
+        run: .\build-win64\bin\Release\extdb4_tests.exe
+
+      - name: Upload Win64 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: extDB4-win64
+          path: build-win64/bin/Release/extDB4_x64.dll
+
+  build-linux-x64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Build Dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake libssl-dev
+
+      - name: Configure CMake (Linux x64)
+        run: cmake -S . -B build-linux64 -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build extDB4_x64.so & Tests
+        run: cmake --build build-linux64 --parallel
+
+      - name: Run Native Unit Tests
+        run: ./build-linux64/bin/extdb4_tests
+
+      - name: Verify ELF x64 Shared Object
+        run: |
+          file build-linux64/bin/extDB4_x64.so
+          ldd build-linux64/bin/extDB4_x64.so
+
+      - name: Upload Linux64 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: extDB4-linux64
+          path: build-linux64/bin/extDB4_x64.so

@@ -1,5 +1,20 @@
-#MSVC Build folder (Use cmake to create these file. Don't be dick and push them into the repo.)
+# Build artifacts
 build/
+build-*/
+out/
+.vs/
+*.user
+*.suo
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.obj
+*.o
+*.a
 
-#Plugin logs
-rv/@test/intercept/logs/
+# Runtime logs & local config overrides
+logs/
+rv/@extDB4/intercept/logs/
+rv/@extDB4/intercept/extdb4-conf-*.ini
+*.log

@@ -1,801 +1,793 @@
-/*
- * extDB4
- * © 2016 Declan Ireland
- */
+#include "protocols/sql_custom.hpp"
 
-#include "sql_custom.h"
+#include "core/md5.hpp"
+#include "core/string_utils.hpp"
+#include "mariadb/mariadb_exec.hpp"
 
 #include <algorithm>
-#include <thread>
+#include <cctype>
+#include <chrono>
+#include <unordered_set>
 
-#include <boost/algorithm/string.hpp>
-#include <boost/algorithm/string/erase.hpp>
-#include <boost/filesystem.hpp>
-#include <boost/optional/optional.hpp>
-#include <boost/property_tree/ini_parser.hpp>
+namespace extdb4 {
+namespace {
 
-#include "../mariaDB/exceptions.h"
-#include "../md5/md5.h"
-
-#include "../sqfparser.h"
-
-
-bool SQL_CUSTOM::init(AbstractExt *extension, const std::string &database_id, const std::string &options_str)
-{
-	extension_ptr = extension;
-
-	if (extension_ptr->mariadb_databases.count(database_id) == 0)
-	{ 
-		//extension_ptr->logger->warn("extDB4: SQL_CUSTOM: No Database Connection: {0}", database_id);
-		return false;
-	}
-	database_pool = &extension->mariadb_databases[database_id];
-
-	if (options_str.empty())
-	{ 
-		//extension_ptr->logger->warn("extDB4: SQL_CUSTOM: Missing Config Parameter");
-		return false;
-	}
-
-	try
-	{
-		boost::filesystem::path custom_ini_path(extension_ptr->ext_info.path);
-		custom_ini_path /= "sql_custom";
-		boost::filesystem::create_directories(custom_ini_path); // Create Directory if Missing
-		custom_ini_path /= options_str;
-		if (boost::filesystem::exists(custom_ini_path))
-		{
-			if (boost::filesystem::is_regular_file(custom_ini_path))
-			{
-				return loadConfig(custom_ini_path);
-			} else { 
-				//extension_ptr->logger->info("extDB4: SQL_CUSTOM: Loading Template Error: Not Regular File: {0}", custom_ini_path.string());
-				return false;
-			}
-		} else { 
-			//extension_ptr->logger->info("extDB4: SQL_CUSTOM: {0} doesn't exist", custom_ini_path.string());
-			return false;
-		}
-	}
-	catch (boost::filesystem::filesystem_error &e)
-	{ 
-		//extension_ptr->logger->info("extDB4: SQL_CUSTOM: filesystem_error: {0}", e.what());
-		return false;
-	}
+bool is_ident_start(char c) {
+    return std::isalpha(static_cast<unsigned char>(c)) || c == '_';
 }
 
-
-bool SQL_CUSTOM::loadConfig(boost::filesystem::path &config_path)
-{
-	bool status = true;
-	try
-	{
-		boost::property_tree::ini_parser::read_ini(config_path.string(), ptree);
-		std::string strip_chars = ptree.get("Default.Strip Chars", "");
-		int strip_chars_mode = ptree.get("Default.Strip Chars Mode", 0);
-		int num_of_retrys = ptree.get("Default.Number of Retrys", 1);
-		if ((num_of_retrys) <= 0)
-		{
-			num_of_retrys = 0;
-		}
-		bool input_sqf_parser = ptree.get("Default.Input SQF Parser", false);
-
-
-		ptree.get_child("Default").erase("Strip Chars");
-		ptree.get_child("Default").erase("Strip Chars Mode");
-		ptree.get_child("Default").erase("Version");
-		ptree.get_child("Default").erase("Input SQF Parser");
-		ptree.get_child("Default").erase("Number of Retrys");
-
-		for (auto& value : ptree.get_child("Default")) {
-			//extension_ptr->logger->info("extDB4: SQL_CUSTOM Config Error: Section Default Unknown Setting: {0}", value.first);
-			status = false;
-		}
-
-		ptree.erase("Default");
-		for (auto& section : ptree) {
-
-			int num_line = 1;
-			int num_line_part = 1;
-			int highest_input_value = 0;
-			std::string path;
-
-			while(true)
-			{
-				std::string sql;
-
-				// Check For SQLx_1
-				path = section.first + ".SQL" + std::to_string(num_line) + "_" + std::to_string(num_line_part);
-				auto child = ptree.get_child_optional(path);
-				if (!child) break;
-
-				// Fetch SQLx_x
-				while(true)
-				{
-					path = section.first + ".SQL" + std::to_string(num_line) + "_" + std::to_string(num_line_part);
-					auto child = ptree.get_child_optional(path);
-					if (!child)
-					{
-						ptree.get_child(section.first).erase("SQL" + std::to_string(num_line) + "_" + std::to_string(num_line_part));
-						break;
-					}
-					sql += ptree.get<std::string>(path) + " ";
-					ptree.get_child(section.first).erase("SQL" + std::to_string(num_line) + "_" + std::to_string(num_line_part));
-					++num_line_part;
-				}
-
-
-				// Fetch Custom
-					// Fetch SQL INPUT OPTION
-				path = section.first + ".SQL" + std::to_string(num_line) + "_INPUTS";
-				std::string input_options_str = ptree.get<std::string>(path, "");
-				ptree.get_child(section.first).erase("SQL" + std::to_string(num_line) + "_INPUTS");
-
-					// Fetch SQL OUTPUT OPTION
-				path = section.first + ".OUTPUT";
-				std::string output_options_str = ptree.get<std::string>(path, "");
-
-				// Parse SQL INPUT OPTIONS
-				std::vector<std::string> tokens;
-				std::vector<std::string> sub_tokens;
-
-				//calls[section.first].sql[num_line - 1] = sql_struct{};
-				if (num_line > calls[section.first].sql.size())
-				{
-					calls[section.first].sql.resize(num_line);
-				}
-				if (!(input_options_str.empty()))
-				{
-					boost::split(tokens, input_options_str, boost::is_any_of(","));
-					for (auto &token : tokens)
-					{
-						sub_tokens.clear();
-						boost::trim(token);
-						boost::split(sub_tokens, token, boost::is_any_of("-"));
-						sql_option option;
-						for (auto &sub_token : sub_tokens)
-						{
-							if (boost::algorithm::iequals(sub_token, std::string("beguid")) == 1)
-							{
-								option.beguidConvert = true;
-							}
-							else if	(boost::algorithm::iequals(sub_token, std::string("bool")) == 1)
-							{
-								option.boolConvert = true;
-							}
-							else if	(boost::algorithm::iequals(sub_token, std::string("null")) == 1)
-							{
-								option.nullConvert = true;
-							}
-							else if (boost::algorithm::iequals(sub_token, std::string("time")) == 1)
-							{
-								option.timeConvert = true;
-							}
-							else if	(boost::algorithm::iequals(sub_token, std::string("string")) == 1)
-							{
-								option.stringify = true;
-							}
-							else if	(boost::algorithm::iequals(sub_token, std::string("string2")) == 1)
-							{
-								option.stringify2 = true;
-							}
-							else if	(boost::algorithm::iequals(sub_token, std::string("add_escape_quotes")) == 1)
-							{
-								option.string_add_escape_quotes = true;
-							}
-							else if	(boost::algorithm::iequals(sub_token, std::string("remove_escape_quotes")) == 1)
-							{
-								option.string_remove_escape_quotes = true;
-							}
-							else if	(boost::algorithm::iequals(sub_token, std::string("remove_quotes")) == 1)
-							{
-								option.string_remove_quotes = true;
-							}
-							else if	(boost::algorithm::iequals(sub_token, std::string("strip")) == 1)
-							{
-								option.strip = true;
-							}
-							else if	(boost::algorithm::iequals(sub_token, std::string("mysql_escape")) == 1)
-							{
-								option.mysql_escape = true;
-							}
-							else
-							{
-								try
-								{
-									option.value_number = std::stoi(sub_token,nullptr);
-								}
-								catch(std::exception const &e)
-								{
-									//extension_ptr->logger->info("extDB4: SQL_CUSTOM Config Error: Section: {0} Unknown INPUT Option: {1} in {2}", section.first, sub_token, token);
-									status = false;
-								}
-							}
-						}
-						if (option.value_number > 0)
-						{
-							if (option.value_number > highest_input_value)
-							{
-								highest_input_value = option.value_number;
-							}
-							calls[section.first].sql[(num_line - 1)].input_options.push_back(option);
-						}
-					}
-					calls[section.first].highest_input_value = std::move(highest_input_value);
-				}
-
-				// Parse SQL OUTPUT OPTIONS
-				tokens.clear();
-				if (!(output_options_str.empty()))
-				{
-					boost::split(tokens, output_options_str, boost::is_any_of(","));
-					for (auto &token : tokens)
-					{
-						sub_tokens.clear();
-						boost::trim(token);
-						boost::split(sub_tokens, token, boost::is_any_of("-"));
-						sql_option option;
-						for (auto &sub_token : sub_tokens)
-						{
-							if (boost::algorithm::iequals(sub_token, std::string("beguid")) == 1)
-							{
-								option.beguidConvert = true;
-							}
-							else if	(boost::algorithm::iequals(sub_token, std::string("bool")) == 1)
-							{
-								option.boolConvert = true;
-							}
-							else if	(boost::algorithm::iequals(sub_token, std::string("null")) == 1)
-							{
-								option.nullConvert = true;
-							}
-							else if	(boost::algorithm::iequals(sub_token, std::string("string")) == 1)
-							{
-								option.stringify = true;
-							}
-							else if	(boost::algorithm::iequals(sub_token, std::string("string2")) == 1)
-							{
-								option.stringify2 = true;
-							}
-							else if	(boost::algorithm::iequals(sub_token, std::string("add_escape_quotes")) == 1)
-							{
-								option.string_add_escape_quotes = true;
-							}
-							else if	(boost::algorithm::iequals(sub_token, std::string("remove_escape_quotes")) == 1)
-							{
-								option.string_remove_escape_quotes = true;
-							}
-							else if	(boost::algorithm::iequals(sub_token, std::string("remove_quotes")) == 1)
-							{
-								option.string_remove_quotes = true;
-							}
-							else if	(boost::algorithm::iequals(sub_token, std::string("strip")) == 1)
-							{
-								option.strip = true;
-							}
-							else
-							{
-								try
-								{
-									option.value_number = std::stoi(sub_token,nullptr);
-								}
-								catch(std::exception const &e)
-								{
-									#ifdef DEBUG_TESTING
-										extension_ptr->console->info("extDB4: SQL_CUSTOM Config Error: Section: {0} Unknown OUTPUT Option: {1} in {2}", section.first, sub_token, token);
-
-									#endif
-									//extension_ptr->logger->info("extDB4: SQL_CUSTOM Config Error: Section: {0} Unknown OUTPUT Option: {1} in {2}", section.first, sub_token, token);
-									//extension_ptr->logger->info("extDB4: SQL_CUSTOM Config Error: Debug: {0}", output_options_str);
-									status = false;
-								}
-							}
-						}
-						calls[section.first].sql[(num_line - 1)].output_options.push_back(std::move(option));
-					}
-				}
-
-				if (!sql.empty())
-				{
-					sql.pop_back();
-				}
-				calls[section.first].sql[(num_line - 1)].sql = sql;
-
-				// Foo
-				++num_line;
-				num_line_part = 1;
-			}
-			ptree.get_child(section.first).erase("OUTPUT");
-
-			path = section.first + ".Prepared Statement";
-			calls[section.first].preparedStatement = ptree.get(path, true);
-			ptree.get_child(section.first).erase("Prepared Statement");
-
-			path = section.first + ".Return InsertID";
-			calls[section.first].returnInsertID = ptree.get(path, false);
-			ptree.get_child(section.first).erase("Return InsertID");
-			
-			path = section.first + ".Return InsertID String";
-			calls[section.first].returnInsertIDString = ptree.get(path, false);
-			ptree.get_child(section.first).erase("Return InsertID String");
-
-			path = section.first + ".Strip Chars";
-			calls[section.first].strip_chars = ptree.get(path, strip_chars);
-			ptree.get_child(section.first).erase("Strip Chars");
-
-			path = section.first + ".Strip Chars Mode";
-			calls[section.first].strip_chars_mode = ptree.get(path, strip_chars_mode);
-			ptree.get_child(section.first).erase("Strip Chars Mode");
-
-			path = section.first + ".Input SQF Parser";
-			calls[section.first].input_sqf_parser = ptree.get(path, input_sqf_parser);
-			ptree.get_child(section.first).erase("Input SQF Parser");
-
-			path = section.first + ".Number of Retrys";
-			calls[section.first].num_of_retrys = ptree.get(path, num_of_retrys);
-			if (calls[section.first].num_of_retrys < 0)
-			{
-				calls[section.first].num_of_retrys = 0;
-			}
-			ptree.get_child(section.first).erase("Number of Retrys");
-
-			for (auto& value : section.second) {
-				//extension_ptr->logger->info("extDB4: SQL_CUSTOM Config Error: Section: {0} Unknown Setting: {1}", section.first, value.first);
-				status = false;
-			}
-		}
-		return status;
-	}
-	catch (boost::property_tree::ini_parser::ini_parser_error const& e)
-	{
-		//extension_ptr->logger->info("extDB4: SQL_CUSTOM Config Error: {0}", e.what());
-		return false;
-	}
-	catch (boost::property_tree::ptree_bad_path const &e)
-	{
-		//extension_ptr->logger->info("extDB4: SQL_CUSTOM Config Error: {0}", e.what());
-		return false;
-	}
+bool is_ident_char(char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
 }
 
-bool SQL_CUSTOM::query(std::string &input_str, std::string &result, std::vector<std::vector<std::string>> &result_vec, std::vector<std::string> &tokens, MariaDBSession &session, std::string &insertID, std::unordered_map<std::string, call_struct>::iterator &calls_itr)
-{
-	// -------------------
-	// Raw SQL
-	// -------------------
-	for (auto &sql : calls_itr->second.sql)
-	{
-		std::string sql_str = sql.sql;
-		std::string tmp_str;
-		for (int i = 0; i < sql.input_options.size(); ++i)
-		{
-			int value_number = sql.input_options[i].value_number;
-			tmp_str = tokens[value_number];
-			if (sql.input_options[i].strip)
-			{
-				std::string stripped_str = tmp_str;
-				for (auto &strip_char : calls_itr->second.strip_chars)
-				{
-					boost::erase_all(stripped_str, std::string(1, strip_char));
-				}
-				if (stripped_str != tmp_str)
-				{
-					switch (calls_itr->second.strip_chars_mode)
-					{
-						case 2: // Log + Error
-							//extension_ptr->logger->warn("extDB4: SQL_CUSTOM: Error Bad Char Detected: Input: {0} Token: {1}", input_str, tmp_str);
-							result = "[0,\"Error Strip Char Found\"]";
-							return false;
-						case 1: // Log
-							break;//extension_ptr->logger->warn("extDB4: SQL_CUSTOM: Error Bad Char Detected: Input: {0} Token: {1}", input_str, tmp_str);
-					}
-					tmp_str = std::move(stripped_str);
-				}
-			}
-			if (sql.input_options[i].beguidConvert)
-			{
-				std::string beguid_str;
-				try
-				{
-					int64_t steamID = std::stoll(tmp_str, nullptr);
-					std::stringstream bestring;
-					int8_t i = 0, parts[8] = { 0 };
-					do parts[i++] = steamID & 0xFF;
-					while (steamID >>= 8);
-					bestring << "BE";
-					for (int i = 0; i < sizeof(parts); i++) {
-						bestring << char(parts[i]);
-					}
-					beguid_str = md5(bestring.str());
-				}
-				catch(std::exception const &e)
-				{
-					beguid_str = e.what();
-				}
-				tmp_str = beguid_str;
-			}
-			if (sql.input_options[i].boolConvert)
-			{
-				if (boost::algorithm::iequals(tmp_str, std::string("1")) == 1)
-				{
-					tmp_str = "true";
-				} else {
-					tmp_str = "false";
-				}
-			}
-			if (sql.input_options[i].nullConvert)
-			{
-				if (tmp_str.empty())
-				{
-					tmp_str = "objNull";
-				}
-			}
-			if (sql.input_options[i].string_remove_escape_quotes)
-			{
-				boost::replace_all(tmp_str, "\"\"", "\"");
-			}
-			if (sql.input_options[i].string_add_escape_quotes)
-			{
-				boost::replace_all(tmp_str, "\"", "\"\"");
-			}
-			if (sql.input_options[i].string_remove_quotes)
-			{
-				boost::replace_all(tmp_str, "\"", "");
-				boost::replace_all(tmp_str, "\'", "");
-			}
-			if (sql.input_options[i].stringify)
-			{
-				tmp_str = "\"" + tmp_str + "\"";
-			}
-			if (sql.input_options[i].stringify2)
-			{
-				tmp_str = "'" + tmp_str + "'";
-			}
-			if (sql.input_options[i].mysql_escape)
-			{
-				std::string tmp_escaped_str(" ", (tmp_str.length() * 2) + 1);
-				mysql_real_escape_string(session.data->connector.mysql_ptr, &tmp_escaped_str[0], tmp_str.c_str(), tmp_str.length());
-				tmp_str = std::move(tmp_escaped_str);
-			}
-			boost::replace_all(sql_str, ("$CUSTOM_" + std::to_string(i + 1) + "$"), tmp_str.c_str());  //TODO Improve this
-		}
-		try
-		{
-			auto &session_query_itr = session.data->query;
-			session.data->query.send(sql_str);
-			//session.data->query.get(insertID, result_vec); // TODO: OUTPUT OPTIONS SUPPORT
-			session.data->query.get(sql.output_options, calls_itr->second.strip_chars, calls_itr->second.strip_chars_mode, insertID, result_vec);
-		}
-		catch (MariaDBQueryException &e)
-		{
-			//extension_ptr->logger->error("extDB4: SQL: Error MariaDBQueryException: {0}", e.what());
-			//extension_ptr->logger->error("extDB4: SQL: Error MariaDBQueryException: Input: {0}", input_str);
-			result = "[0,\"Error MariaDBQueryException Exception\"]";
-			return false;
-		}
-	}
-	return true;
+bool is_digits(std::string_view sv) {
+    if (sv.empty()) return false;
+    for (char c : sv) {
+        if (!std::isdigit(static_cast<unsigned char>(c))) return false;
+    }
+    return true;
 }
 
-bool SQL_CUSTOM::preparedStatementPrepare(std::string &input_str, std::string &result, std::vector<std::vector<std::string>> &result_vec, MariaDBSession &session, MariaDBStatement *session_statement_itr, std::string callname, std::unordered_map<std::string, call_struct>::iterator &calls_itr)
-{
-	try
-	{
-		if (session.data->statements.count(callname) == 0)
-		{
-			session.data->statements[callname].resize(calls_itr->second.sql.size());
-
-			for (int sql_index = 0; sql_index < calls_itr->second.sql.size(); ++sql_index)
-			{
-				session_statement_itr = &session.data->statements[callname][sql_index];
-				session_statement_itr->init(session.data->connector);
-				session_statement_itr->create();
-				session_statement_itr->prepare(calls_itr->second.sql[sql_index].sql);
-			}
-		}
-	}
-	catch (MariaDBStatementException0 &e)
-	{
-		//extension_ptr->logger->error("extDB4: SQL: Error MariaDBStatementException0: {0}", e.what());
-		//extension_ptr->logger->error("extDB4: SQL: Error MariaDBStatementException0: Input: {0}", input_str);
-		result = "[0,\"Error MariaDBStatementException0 Exception\"]";
-		session.resetSession();
-		return false;
-	}
-	catch (MariaDBStatementException1 &e)
-	{
-		//extension_ptr->logger->error("extDB4: SQL: Error MariaDBStatementException1: {0}", e.what());
-		//extension_ptr->logger->error("extDB4: SQL: Error MariaDBStatementException1: Input: {0}", input_str);
-		result = "[0,\"Error MariaDBStatementException1 Exception\"]";
-		session.resetSession();
-		return false;
-	}
-	catch (extDB4Exception &e)
-	{
-		//extension_ptr->logger->error("extDB4: SQL: Error extDB4Exception: {0}", e.what());
-		//extension_ptr->logger->error("extDB4: SQL: Error extDB4Exception: Input: {0}", input_str);
-		result = "[0,\"Error extDB4Exception Exception\"]";
-		session.resetSession();
-		return false;
-	}
-	return true;
+const FieldTransform* find_input_transform(const std::vector<FieldTransform>& list,
+                                           int one_based_index, const std::string& name) {
+    if (!name.empty()) {
+        for (const auto& t : list) {
+            if (!t.name.empty() && iequals(t.name, name)) return &t;
+        }
+    }
+    for (const auto& t : list) {
+        if (t.index == one_based_index) return &t;
+    }
+    return nullptr;
 }
 
-bool SQL_CUSTOM::preparedStatementExecute(std::string &input_str, std::string &result, std::vector<std::vector<std::string>> &result_vec, MariaDBSession &session, MariaDBStatement *session_statement_itr, std::string callname, std::unordered_map<std::string, call_struct>::iterator &calls_itr, std::vector<std::string> &tokens, std::string &insertID)
-{
-	for (int sql_index = 0; sql_index < calls_itr->second.sql.size(); ++sql_index)
-	{
-		std::vector<MariaDBStatement::mysql_bind_param> processed_inputs;
-		processed_inputs.resize(calls_itr->second.sql[sql_index].input_options.size());
-		for (int i = 0; i < processed_inputs.size(); ++i)
-		{
-			processed_inputs[i].type = MYSQL_TYPE_VARCHAR;
-			processed_inputs[i].buffer = tokens[calls_itr->second.sql[sql_index].input_options[i].value_number];
-			processed_inputs[i].length = processed_inputs[i].buffer.size();
-			if (calls_itr->second.sql[sql_index].input_options[i].strip)
-			{
-				std::string stripped_str = processed_inputs[i].buffer;
-				for (auto &strip_char : calls_itr->second.strip_chars)
-				{
-					boost::erase_all(stripped_str, std::string(1, strip_char));
-				}
-				if (stripped_str != processed_inputs[i].buffer)
-				{
-					switch (calls_itr->second.strip_chars_mode)
-					{
-						case 2: // Log + Error
-							//extension_ptr->logger->warn("extDB4: SQL_CUSTOM: Error Bad Char Detected: Input: {0} Token: {1}", input_str, processed_inputs[i].buffer);
-							result = "[0,\"Error Strip Char Found\"]";
-							return true;
-						case 1: // Log
-							//extension_ptr->logger->warn("extDB4: SQL_CUSTOM: Error Bad Char Detected: Input: {0} Token: {1}", input_str, processed_inputs[i].buffer);
-							break;
-					}
-					processed_inputs[i].buffer = std::move(stripped_str);
-					processed_inputs[i].length = processed_inputs[i].buffer.size();
-				}
-			}
-			if (calls_itr->second.sql[sql_index].input_options[i].beguidConvert)
-			{
-				std::string beguid_str;
-				try
-				{
-					int64_t steamID = std::stoll(processed_inputs[i].buffer, nullptr);
-					std::stringstream bestring;
-					int8_t i = 0, parts[8] = { 0 };
-					do parts[i++] = steamID & 0xFF;
-					while (steamID >>= 8);
-					bestring << "BE";
-					for (int i = 0; i < sizeof(parts); i++) {
-						bestring << char(parts[i]);
-					}
-					beguid_str = std::move(md5(bestring.str()));
-				}
-				catch(std::exception const &e)
-				{
-					beguid_str = "ERROR";
-				}
-				processed_inputs[i].buffer = beguid_str;
-				processed_inputs[i].length = beguid_str.size();
-			}
-			if (calls_itr->second.sql[sql_index].input_options[i].boolConvert)
-			{
-				if (boost::algorithm::iequals(processed_inputs[i].buffer, std::string("true")) == 1)
-				{
-					processed_inputs[i].buffer = "1";
-				} else {
-					processed_inputs[i].buffer = "0";
-				}
-				processed_inputs[i].length = processed_inputs[i].buffer.size();
-			}
-			if (calls_itr->second.sql[sql_index].input_options[i].nullConvert)
-			{
-				if (processed_inputs[i].buffer.empty())
-				{
-					processed_inputs[i].type = MYSQL_TYPE_NULL;
-				}
-			}
-			if (calls_itr->second.sql[sql_index].input_options[i].string_remove_escape_quotes)
-			{
-					boost::replace_all(processed_inputs[i].buffer, "\"\"", "\"");
-					processed_inputs[i].length = processed_inputs[i].buffer.size();
-			}
-			if (calls_itr->second.sql[sql_index].input_options[i].string_add_escape_quotes)
-			{
-					boost::replace_all(processed_inputs[i].buffer, "\"", "\"\"");
-					processed_inputs[i].length = processed_inputs[i].buffer.size();
-			}
-			if (calls_itr->second.sql[sql_index].input_options[i].string_remove_quotes)
-			{
-					boost::replace_all(processed_inputs[i].buffer, "\"", "");
-					boost::replace_all(processed_inputs[i].buffer, "\'", "");
-					processed_inputs[i].length = processed_inputs[i].buffer.size();
-			}
-			if (calls_itr->second.sql[sql_index].input_options[i].stringify)
-			{
-					processed_inputs[i].buffer = "\"" + processed_inputs[i].buffer + "\"";
-					processed_inputs[i].length = processed_inputs[i].buffer.size();
-			}
-			if (calls_itr->second.sql[sql_index].input_options[i].stringify2)
-			{
-					processed_inputs[i].buffer = "'" + processed_inputs[i].buffer + "'";
-					processed_inputs[i].length = processed_inputs[i].buffer.size();
-			}
-			if (calls_itr->second.sql[sql_index].input_options[i].timeConvert)
-			{
-				processed_inputs[i].type = MYSQL_TYPE_DATETIME;
-			}
-		}
-		try
-		{
-			session_statement_itr = &session.data->statements[callname][sql_index];
-			session_statement_itr->bindParams(processed_inputs);
-			session_statement_itr->execute(calls_itr->second.sql[sql_index].output_options, calls_itr->second.strip_chars, calls_itr->second.strip_chars_mode, insertID, result_vec);
-		}
-		catch (MariaDBStatementException0 &e)
-		{
-			//extension_ptr->logger->error("extDB4: SQL: Error MariaDBStatementException0: {0}", e.what());
-			//extension_ptr->logger->error("extDB4: SQL: Error MariaDBStatementException0: Input: {0}", input_str);
-			result = "[0,\"Error MariaDBStatementException0 Exception\"]";
-			session.resetSession();
-			return false;
-		}
-		catch (MariaDBStatementException1 &e)
-		{
-			//extension_ptr->logger->error("extDB4: SQL: Error MariaDBStatementException1: {0}", e.what());
-			//extension_ptr->logger->error("extDB4: SQL: Error MariaDBStatementException1: Input: {0}", input_str);
-			result = "[0,\"Error MariaDBStatementException1 Exception\"]";
-			session.resetSession();
-			return false;
-		}
-		catch (extDB4Exception &e)
-		{
-			//extension_ptr->logger->error("extDB4: SQL: Error extDB4Exception: {0}", e.what());
-			//extension_ptr->logger->error("extDB4: SQL: Error extDB4Exception: Input: {0}", input_str);
-			result = "[0,\"Error extDB4Exception Exception\"]";
-			session.resetSession();
-			return false;
-		}
-	}
-	return true;
+const FieldTransform* find_output_transform(const std::vector<FieldTransform>& list,
+                                            int one_based_index, const std::string& col_name) {
+    if (!col_name.empty()) {
+        for (const auto& t : list) {
+            if (!t.name.empty() && iequals(t.name, col_name)) return &t;
+        }
+    }
+    for (const auto& t : list) {
+        if (t.index == one_based_index) return &t;
+    }
+    return nullptr;
 }
 
-bool SQL_CUSTOM::callProtocol (std::string input_str, std::string &result, const bool async_method, const unsigned int unique_id)
-{
-	std::string callname;
-	//std::string tokens_str;
-	std::string insertID = "0";
-	const std::string::size_type found = input_str.find(":");
-	if (found != std::string::npos)
-	{
-		callname = input_str.substr(0, found);
-		//tokens_str = input_str.substr(found+1);
-	}	else {
-		callname = input_str;
-	}
-	std::unordered_map<std::string, SQL_CUSTOM::call_struct>::iterator calls_itr = calls.find(callname);
-	if (calls_itr == calls.end())
-	{
-		// NO CALLNAME FOUND IN PROTOCOL
-		result = "[0,\"Error No Custom Call Not Found\"]";
-		//extension_ptr->logger->warn("extDB4: SQL_CUSTOM: Error No Custom Call Not Found: Input String {0}", input_str);
-		//extension_ptr->logger->warn("extDB4: SQL_CUSTOM: Error No Custom Call Not Found: Callname {0}", callname);
-
-		return true;
-	}
-
-	std::vector<std::vector<std::string>> result_vec;
-	try
-	{
-		MariaDBSession session(database_pool);
-
-		std::vector<std::string> tokens;
-		if (calls_itr->second.input_sqf_parser)
-		{
-			if (found != std::string::npos)
-			{
-				tokens.push_back(callname);
-				std::string tokens_str = input_str.substr(found+1);
-				sqf::parser(tokens_str, tokens);
-			}
-		} else {
-			boost::split(tokens, input_str, boost::is_any_of(":"));
-		}
-
-		if ((tokens.size()-1) != calls_itr->second.highest_input_value)
-		{
-			throw extDB4Exception("Config Invalid Number Number of Inputs Got " + std::to_string(tokens.size()-1) + " Expected " + std::to_string(calls_itr->second.highest_input_value));
-		}
-
-		bool success = false;
-		if (!calls_itr->second.preparedStatement)
-		{
-			for (int i = 0; i <= calls_itr->second.num_of_retrys; ++i)
-			{
-				if (!query(input_str, result, result_vec, tokens, session, insertID, calls_itr))
-				{
-					// DO NOTHING
-				} else {
-					success = true;
-					break;
-				}
-			}
-
-		} else {
-			// -------------------
-			// Prepared Statement
-			// -------------------
-			for (int i = 0; i <= calls_itr->second.num_of_retrys; ++i)
-			{
-				MariaDBStatement *session_statement_itr = nullptr;
-				if (!preparedStatementPrepare(input_str, result, result_vec, session, session_statement_itr, callname, calls_itr))
-				{
-					// DO NOTHING
-				} else {
-					if (!preparedStatementExecute(input_str, result, result_vec, session, session_statement_itr, callname, calls_itr, tokens, insertID))
-					{
-						// DO NOTHING
-					} else {
-						success = true;
-						break;
-					}
-				}
-			}
-		}
-		if (!success)
-		{
-			//extension_ptr->logger->error("extDB4: SQL: Error Max Retrys Reached");
-			//extension_ptr->logger->error("extDB4: SQL: Error Max Retrys Reached");
-			return true;
-		}
-		result = "[1,[";
-		if (calls_itr->second.returnInsertID)
-		{
-			result += std::move(insertID) + ",[";
-		} else if (calls_itr->second.returnInsertIDString)
-		{
-			result += "\"" + std::move(insertID) + "\",[";
-		}
-		if (result_vec.size() > 0)
-		{
-			for(auto &row: result_vec)
-			{
-				result += "[";
-				if (row.size() > 0)
-				{
-					for(auto &field: row)
-					{
-						if (field.empty())
-						{
-							result += "\"\"";
-						} else {
-							result += field;
-						}
-						result += ",";
-					}
-					result.pop_back();
-				}
-				result += "],";
-			}
-			result.pop_back();
-		}
-		result += "]]";
-		if ((calls_itr->second.returnInsertID) || (calls_itr->second.returnInsertIDString))
-		{
-			result += "]";
-		}
-	}
-	catch (extDB4Exception &e) // Make new exception & renamed it
-	{
-		//extension_ptr->logger->error("extDB4: SQL: Error extDB4Exception: {0}", e.what());
-		//extension_ptr->logger->error("extDB4: SQL: Error extDB4Exception: Input: {0}", input_str);
-		result = "[0,\"Error extDB4Exception Exception\"]";
-	}
-	catch (MariaDBConnectorException &e)
-	{
-		//extension_ptr->logger->error("extDB4: SQL: Error MariaDBConnectorException: {0}", e.what());
-		//extension_ptr->logger->error("extDB4: SQL: Error MariaDBConnectorException: Input: {0}", input_str);
-		result = "[0,\"Error MariaDBConnectorException Exception\"]";
-	}
-	return true;
+const DbValue* lookup_map_value(const DbValue& map_val, const std::string& key) {
+    for (const auto& kv : map_val.map_val) {
+        if (iequals(kv.first, key)) return &kv.second;
+    }
+    return nullptr;
 }
+
+} // namespace
+
+SqlCustomProtocol::SqlCustomProtocol(MariaDBPool* pool, Logger* logger)
+    : pool_(pool), logger_(logger) {}
+
+bool SqlCustomProtocol::load_file(const std::filesystem::path& ini_path, std::string& error_out) {
+    IniFile ini;
+    if (!ini.load_file(ini_path.string(), error_out)) {
+        if (logger_) logger_->error("SQL_CUSTOM: " + error_out);
+        return false;
+    }
+    if (!parse_ini_object(ini, error_out)) {
+        if (logger_) logger_->error("SQL_CUSTOM (" + ini_path.filename().string() + "): " + error_out);
+        return false;
+    }
+    config_path_ = ini_path;
+    if (logger_) {
+        logger_->info("SQL_CUSTOM loaded " + std::to_string(call_count()) +
+                      " templates from " + ini_path.string());
+    }
+    return true;
+}
+
+bool SqlCustomProtocol::load_string(std::string_view ini_content, std::string& error_out) {
+    IniFile ini;
+    if (!ini.parse(ini_content, error_out)) {
+        return false;
+    }
+    return parse_ini_object(ini, error_out);
+}
+
+bool SqlCustomProtocol::reload(std::string& error_out) {
+    if (config_path_.empty()) {
+        error_out = "No SQL_CUSTOM file path configured for reload";
+        return false;
+    }
+    return load_file(config_path_, error_out);
+}
+
+std::size_t SqlCustomProtocol::call_count() const {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    return calls_.size();
+}
+
+bool SqlCustomProtocol::has_call(const std::string& call_name) const {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    return calls_.find(call_name) != calls_.end();
+}
+
+void SqlCustomProtocol::compile_placeholders(CompiledSqlStep& step) {
+    step.prepared_sql.clear();
+    step.param_names.clear();
+    step.positional_count = 0;
+
+    const std::string& sql = step.raw_sql;
+    step.prepared_sql.reserve(sql.size());
+
+    bool in_single = false;
+    bool in_double = false;
+    bool in_backtick = false;
+
+    for (std::size_t i = 0; i < sql.size(); ++i) {
+        const char c = sql[i];
+
+        if (in_single) {
+            step.prepared_sql.push_back(c);
+            if (c == '\\' && i + 1 < sql.size()) {
+                step.prepared_sql.push_back(sql[++i]);
+            } else if (c == '\'') {
+                if (i + 1 < sql.size() && sql[i + 1] == '\'') {
+                    step.prepared_sql.push_back(sql[++i]);
+                } else {
+                    in_single = false;
+                }
+            }
+            continue;
+        }
+        if (in_double) {
+            step.prepared_sql.push_back(c);
+            if (c == '\\' && i + 1 < sql.size()) {
+                step.prepared_sql.push_back(sql[++i]);
+            } else if (c == '"') {
+                if (i + 1 < sql.size() && sql[i + 1] == '"') {
+                    step.prepared_sql.push_back(sql[++i]);
+                } else {
+                    in_double = false;
+                }
+            }
+            continue;
+        }
+        if (in_backtick) {
+            step.prepared_sql.push_back(c);
+            if (c == '`') in_backtick = false;
+            continue;
+        }
+
+        if (c == '\'') {
+            in_single = true;
+            step.prepared_sql.push_back(c);
+            continue;
+        }
+        if (c == '"') {
+            in_double = true;
+            step.prepared_sql.push_back(c);
+            continue;
+        }
+        if (c == '`') {
+            in_backtick = true;
+            step.prepared_sql.push_back(c);
+            continue;
+        }
+
+        // Handle :named placeholder while ignoring :: cast or := assignment
+        if (c == ':' && i + 1 < sql.size() && is_ident_start(sql[i + 1]) &&
+            (i == 0 || sql[i - 1] != ':')) {
+            std::size_t j = i + 1;
+            while (j < sql.size() && is_ident_char(sql[j])) {
+                ++j;
+            }
+            step.param_names.emplace_back(sql.substr(i + 1, j - (i + 1)));
+            step.prepared_sql.push_back('?');
+            ++step.positional_count;
+            i = j - 1;
+            continue;
+        }
+
+        if (c == '?') {
+            ++step.positional_count;
+            step.prepared_sql.push_back('?');
+            continue;
+        }
+
+        step.prepared_sql.push_back(c);
+    }
+}
+
+bool SqlCustomProtocol::parse_transform_list(const std::string& spec, bool is_output,
+                                             std::vector<FieldTransform>& out, std::string& error_out) {
+    out.clear();
+    if (trim(spec).empty()) return true;
+
+    const auto items = split(spec, ',');
+    for (const auto& raw_item : items) {
+        const std::string item = trim(raw_item);
+        if (item.empty()) continue;
+
+        const auto parts = split(item, '-');
+        FieldTransform tf;
+        bool has_target = false;
+
+        for (std::size_t pi = 0; pi < parts.size(); ++pi) {
+            const std::string tok = trim(parts[pi]);
+            if (tok.empty()) continue;
+
+            if (iequals(tok, "beguid")) {
+                tf.beguid = true;
+            } else if (iequals(tok, "bool")) {
+                tf.to_bool = true;
+            } else if (iequals(tok, "null")) {
+                tf.to_null = true;
+            } else if (iequals(tok, "time") || iequals(tok, "datetime")) {
+                tf.to_time = true;
+            } else if (iequals(tok, "sqf") || iequals(tok, "parse_sqf")) {
+                tf.to_sqf = true;
+            } else if (iequals(tok, "json")) {
+                tf.to_json = true;
+            } else if (iequals(tok, "int") || iequals(tok, "bigint")) {
+                tf.to_int = true;
+            } else if (iequals(tok, "number") || iequals(tok, "double") || iequals(tok, "float")) {
+                tf.to_double = true;
+            } else if (iequals(tok, "string")) {
+                tf.to_string = true;
+                tf.stringify = true;
+            } else if (iequals(tok, "string2")) {
+                tf.to_string = true;
+                tf.stringify2 = true;
+            } else if (iequals(tok, "add_escape_quotes")) {
+                tf.add_escape_quotes = true;
+            } else if (iequals(tok, "remove_escape_quotes")) {
+                tf.remove_escape_quotes = true;
+            } else if (iequals(tok, "remove_quotes")) {
+                tf.remove_quotes = true;
+            } else if (iequals(tok, "strip")) {
+                tf.strip = true;
+            } else if (iequals(tok, "mysql_escape")) {
+                tf.mysql_escape = true;
+            } else if (is_digits(tok)) {
+                tf.index = std::stoi(tok);
+                has_target = true;
+            } else if (pi == 0 && !has_target) {
+                // Modern named target: e.g. "gear-sqf", "steamid-beguid", "admin-bool"
+                tf.name = tok;
+                has_target = true;
+            } else {
+                error_out = std::string("Unknown ") + (is_output ? "OUTPUT" : "INPUT") +
+                            " transform option '" + tok + "' in '" + item + "'";
+                return false;
+            }
+        }
+
+        // For legacy OUTPUT lists like "string, bool, string" without explicit numbers, assign 1-based column position
+        if (is_output && !has_target) {
+            tf.index = static_cast<int>(out.size() + 1);
+        }
+        out.push_back(std::move(tf));
+    }
+    return true;
+}
+
+bool SqlCustomProtocol::parse_ini_object(const IniFile& ini, std::string& error_out) {
+    std::string def_strip_chars;
+    int def_strip_mode = 0;
+    int def_retries = 1;
+    bool def_sqf_parser = false;
+    bool def_prepared = true;
+    bool def_return_map = false;
+    bool def_null_empty = false;
+
+    if (const auto* def = ini.find_section("Default")) {
+        const int ver = def->get_int("Version", 1);
+        if (ver < 1 || ver > 2) {
+            error_out = "Unsupported SQL_CUSTOM [Default] Version=" + std::to_string(ver) + " (supported: 1 or 2)";
+            return false;
+        }
+        def_strip_chars = def->get_string("Strip Chars", "");
+        def_strip_mode = def->get_int("Strip Chars Mode", 0);
+        def_retries = std::max(0, def->get_int("Retries", def->get_int("Number of Retrys", 1)));
+        def_sqf_parser = def->get_bool("Input SQF Parser", false);
+        def_prepared = def->get_bool("Prepared Statement", true);
+        def_return_map = iequals(trim(def->get_string("Return Mode", "Array")), "Map");
+        def_null_empty = def->get_bool("Null As Empty", false);
+    }
+
+    std::unordered_map<std::string, CustomCallDef> parsed;
+
+    for (const auto& sec : ini.sections()) {
+        if (sec.name.empty() || iequals(sec.name, "Default")) continue;
+
+        CustomCallDef def;
+        def.name = sec.name;
+        def.prepared = sec.get_bool("Prepared Statement", def_prepared);
+        def.transactional = sec.get_bool("Transaction", false);
+        def.return_as_map = iequals(trim(sec.get_string("Return Mode", def_return_map ? "Map" : "Array")), "Map");
+        def.return_insert_id = sec.get_bool("Return InsertID", false);
+        def.return_insert_id_string = sec.get_bool("Return InsertID String", false);
+        def.strip_chars = sec.get_string("Strip Chars", def_strip_chars);
+        def.strip_chars_mode = sec.get_int("Strip Chars Mode", def_strip_mode);
+        def.input_sqf_parser = sec.get_bool("Input SQF Parser", def_sqf_parser);
+        def.null_as_empty = sec.get_bool("Null As Empty", def_null_empty);
+        def.retries = std::max(0, sec.get_int("Retries", sec.get_int("Number of Retrys", def_retries)));
+
+        const std::string global_output = sec.get_string("OUTPUT", sec.get_string("Output", ""));
+        std::vector<FieldTransform> global_out_tf;
+        if (!parse_transform_list(global_output, true, global_out_tf, error_out)) {
+            error_out = "Section [" + sec.name + "]: " + error_out;
+            return false;
+        }
+
+        // Modern single-query syntax: SQL = ... with optional INPUTS = ...
+        if (auto single_sql = sec.get("SQL")) {
+            CompiledSqlStep step;
+            step.raw_sql = trim(*single_sql);
+            compile_placeholders(step);
+
+            const std::string in_spec = sec.get_string("INPUTS", sec.get_string("SQL1_INPUTS", ""));
+            if (!parse_transform_list(in_spec, false, step.input_transforms, error_out)) {
+                error_out = "Section [" + sec.name + "]: " + error_out;
+                return false;
+            }
+            step.output_transforms = global_out_tf;
+            for (const auto& tf : step.input_transforms) {
+                def.highest_input_index = std::max(def.highest_input_index, tf.index);
+            }
+            if (step.input_transforms.empty() && step.param_names.empty()) {
+                def.highest_input_index = std::max(def.highest_input_index, static_cast<int>(step.positional_count));
+            }
+            def.steps.push_back(std::move(step));
+        } else {
+            // Indexed syntax: supports both SQL1 = ... and legacy multi-part SQL1_1, SQL1_2, ...
+            int step_num = 1;
+            while (true) {
+                std::string sql_accum;
+                const std::string direct_key = "SQL" + std::to_string(step_num);
+                if (auto direct = sec.get(direct_key)) {
+                    sql_accum = trim(*direct);
+                } else {
+                    int part = 1;
+                    while (true) {
+                        const std::string part_key = direct_key + "_" + std::to_string(part);
+                        auto piece = sec.get(part_key);
+                        if (!piece) break;
+                        if (!sql_accum.empty()) sql_accum.push_back(' ');
+                        sql_accum += trim(*piece);
+                        ++part;
+                    }
+                }
+                if (sql_accum.empty()) break;
+
+                CompiledSqlStep step;
+                step.raw_sql = std::move(sql_accum);
+                compile_placeholders(step);
+
+                const std::string in_spec = sec.get_string(direct_key + "_INPUTS", "");
+                if (!parse_transform_list(in_spec, false, step.input_transforms, error_out)) {
+                    error_out = "Section [" + sec.name + "]: " + error_out;
+                    return false;
+                }
+
+                const std::string step_out = sec.get_string(direct_key + "_OUTPUT", "");
+                if (!step_out.empty()) {
+                    if (!parse_transform_list(step_out, true, step.output_transforms, error_out)) {
+                        error_out = "Section [" + sec.name + "]: " + error_out;
+                        return false;
+                    }
+                } else {
+                    step.output_transforms = global_out_tf;
+                }
+
+                for (const auto& tf : step.input_transforms) {
+                    def.highest_input_index = std::max(def.highest_input_index, tf.index);
+                }
+                if (step.input_transforms.empty() && step.param_names.empty()) {
+                    def.highest_input_index = std::max(def.highest_input_index, static_cast<int>(step.positional_count));
+                }
+
+                def.steps.push_back(std::move(step));
+                ++step_num;
+            }
+        }
+
+        if (def.steps.empty()) {
+            error_out = "Section [" + sec.name + "] has no SQL / SQL1 / SQL1_1 statement";
+            return false;
+        }
+
+        // Automatically wrap multi-statement calls in a transaction if explicitly requested
+        parsed.emplace(sec.name, std::move(def));
+    }
+
+    std::unique_lock<std::shared_mutex> lock(mutex_);
+    calls_ = std::move(parsed);
+    return true;
+}
+
+bool SqlCustomProtocol::apply_input_transform(const CustomCallDef& def, const FieldTransform& tf,
+                                              DbValue& val, MariaDBConnection* conn_for_escape,
+                                              std::string& error_out) const {
+    if (tf.to_json) {
+        val = DbValue::make_string(val.to_json_string());
+    } else if (tf.to_sqf) {
+        if (val.type == DbValue::Type::Array || val.type == DbValue::Type::Map) {
+            val = DbValue::make_string(val.to_sqf_literal(def.null_as_empty, 1));
+        }
+    }
+
+    if (tf.to_null) {
+        if (val.is_null() || (val.type == DbValue::Type::String && val.str_val.empty())) {
+            val = DbValue::make_null();
+            return true;
+        }
+    }
+
+    if (tf.to_bool) {
+        if (val.type == DbValue::Type::Bool) {
+            // already bool
+        } else if (val.type == DbValue::Type::Int64) {
+            val = DbValue::make_bool(val.int_val != 0);
+        } else if (val.type == DbValue::Type::Double) {
+            val = DbValue::make_bool(val.double_val != 0.0);
+        } else {
+            val = DbValue::make_bool(parse_bool_str(val.to_plain_string(), false));
+        }
+        return true;
+    }
+
+    if (tf.to_time) {
+        if (val.type != DbValue::Type::DateTime) {
+            auto dt = parse_db_datetime(val.to_plain_string());
+            if (!dt) {
+                error_out = "Invalid datetime input value: '" + val.to_plain_string() + "'";
+                return false;
+            }
+            val = DbValue::make_datetime(*dt);
+        }
+        return true;
+    }
+
+    if (tf.to_int && val.type != DbValue::Type::Int64) {
+        try {
+            val = DbValue::make_int(std::stoll(val.to_plain_string()));
+        } catch (...) {
+            error_out = "Invalid integer input value: '" + val.to_plain_string() + "'";
+            return false;
+        }
+        return true;
+    }
+
+    if (tf.to_double && val.type != DbValue::Type::Double) {
+        try {
+            val = DbValue::make_double(std::stod(val.to_plain_string()));
+        } catch (...) {
+            error_out = "Invalid numeric input value: '" + val.to_plain_string() + "'";
+            return false;
+        }
+        return true;
+    }
+
+    // String-level transforms
+    if (tf.strip || tf.beguid || tf.remove_escape_quotes || tf.add_escape_quotes ||
+        tf.remove_quotes || tf.stringify || tf.stringify2 || tf.mysql_escape) {
+        std::string s = val.to_plain_string();
+
+        if (tf.strip && !def.strip_chars.empty()) {
+            bool modified = false;
+            std::string stripped = strip_characters(s, def.strip_chars, modified);
+            if (modified) {
+                if (def.strip_chars_mode == 2) {
+                    if (logger_) {
+                        logger_->warn("SQL_CUSTOM [" + def.name + "] rejected disallowed strip char in input");
+                    }
+                    error_out = "Error Strip Char Found";
+                    return false;
+                }
+                if (def.strip_chars_mode == 1 && logger_) {
+                    logger_->warn("SQL_CUSTOM [" + def.name + "] stripped disallowed char from input");
+                }
+                s = std::move(stripped);
+            }
+        }
+
+        if (tf.beguid) {
+            std::string guid = steamid64_to_beguid(s);
+            if (guid.empty()) {
+                error_out = "Invalid SteamID64 for beguid transform: '" + s + "'";
+                return false;
+            }
+            s = std::move(guid);
+        }
+        if (tf.remove_escape_quotes) replace_all(s, "\"\"", "\"");
+        if (tf.add_escape_quotes)    replace_all(s, "\"", "\"\"");
+        if (tf.remove_quotes) {
+            replace_all(s, "\"", "");
+            replace_all(s, "'", "");
+        }
+        if (tf.stringify)  s = "\"" + s + "\"";
+        if (tf.stringify2) s = "'" + s + "'";
+
+        if (tf.mysql_escape && conn_for_escape && conn_for_escape->mysql) {
+            std::string esc(s.size() * 2 + 1, '\0');
+            const unsigned long n = mysql_real_escape_string(
+                conn_for_escape->mysql, esc.data(), s.data(), static_cast<unsigned long>(s.size()));
+            esc.resize(n);
+            s = std::move(esc);
+        }
+
+        val = DbValue::make_string(std::move(s));
+    }
+
+    return true;
+}
+
+bool SqlCustomProtocol::apply_output_transforms(const CustomCallDef& def, const CompiledSqlStep& step,
+                                                DbResult& res, std::string& error_out) const {
+    if (step.output_transforms.empty() || res.rows.empty()) {
+        return true;
+    }
+
+    for (auto& row : res.rows) {
+        for (std::size_t col = 0; col < row.size(); ++col) {
+            const std::string col_name = (col < res.columns.size()) ? res.columns[col] : "";
+            const FieldTransform* tf = find_output_transform(
+                step.output_transforms, static_cast<int>(col + 1), col_name);
+            if (!tf) continue;
+
+            DbValue& cell = row[col];
+            if (cell.is_null()) {
+                if (!tf->to_null && def.null_as_empty) {
+                    cell = DbValue::make_string("");
+                }
+                continue;
+            }
+
+            if (tf->to_bool) {
+                if (cell.type == DbValue::Type::Int64) {
+                    cell = DbValue::make_bool(cell.int_val != 0);
+                } else if (cell.type == DbValue::Type::Double) {
+                    cell = DbValue::make_bool(cell.double_val != 0.0);
+                } else if (cell.type != DbValue::Type::Bool) {
+                    cell = DbValue::make_bool(parse_bool_str(cell.to_plain_string(), false));
+                }
+                continue;
+            }
+
+            if (tf->to_sqf) {
+                const std::string raw = trim(cell.to_plain_string());
+                if (raw.empty()) {
+                    cell = DbValue::make_array();
+                } else {
+                    auto parsed = SqfLiteralParser::parse(raw);
+                    if (parsed) {
+                        cell = std::move(*parsed);
+                    } else {
+                        // Fall back safely to string if column did not contain a valid SQF data literal
+                        if (logger_) {
+                            logger_->warn("SQL_CUSTOM [" + def.name + "] column '" + col_name +
+                                          "' failed safe SQF literal parse; keeping raw string");
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if (tf->to_int) {
+                try {
+                    cell = DbValue::make_int(std::stoll(cell.to_plain_string()));
+                } catch (...) {
+                }
+                continue;
+            }
+
+            if (tf->to_double) {
+                try {
+                    cell = DbValue::make_double(std::stod(cell.to_plain_string()));
+                } catch (...) {
+                }
+                continue;
+            }
+
+            if (tf->to_string || tf->strip || tf->beguid || tf->remove_escape_quotes || tf->add_escape_quotes) {
+                std::string s = cell.to_plain_string();
+                if (tf->strip && !def.strip_chars.empty()) {
+                    bool modified = false;
+                    std::string stripped = strip_characters(s, def.strip_chars, modified);
+                    if (modified) {
+                        if (def.strip_chars_mode == 2) {
+                            error_out = "Bad character detected in database output";
+                            return false;
+                        }
+                        s = std::move(stripped);
+                    }
+                }
+                if (tf->beguid) {
+                    std::string guid = steamid64_to_beguid(s);
+                    s = guid.empty() ? "ERROR" : std::move(guid);
+                }
+                if (tf->remove_escape_quotes) replace_all(s, "\"\"", "\"");
+                if (tf->add_escape_quotes)    replace_all(s, "\"", "\"\"");
+                cell = DbValue::make_string(std::move(s));
+            }
+        }
+    }
+    return true;
+}
+
+DbResult SqlCustomProtocol::execute(const std::string& call_name, const DbValue& params, bool force_map) {
+    if (!pool_) {
+        return DbResult::failure("SQL_CUSTOM has no attached database pool");
+    }
+
+    CustomCallDef def;
+    {
+        std::shared_lock<std::shared_mutex> lock(mutex_);
+        auto it = calls_.find(call_name);
+        if (it == calls_.end()) {
+            return DbResult::failure("Unknown SQL_CUSTOM call: " + call_name);
+        }
+        def = it->second;
+    }
+
+    // Normalize incoming parameter container
+    const bool is_named_map = (params.type == DbValue::Type::Map);
+    std::vector<DbValue> positional_args;
+    if (params.type == DbValue::Type::Array) {
+        positional_args = params.array_val;
+    } else if (params.type != DbValue::Type::Null && !is_named_map) {
+        positional_args.push_back(params);
+    }
+
+    std::vector<StatementSpec> batch;
+    batch.reserve(def.steps.size());
+
+    // Build compiled statements + bound parameter arrays
+    for (const auto& step : def.steps) {
+        StatementSpec spec;
+        spec.use_prepared = def.prepared;
+
+        if (def.prepared) {
+            spec.sql = step.prepared_sql;
+
+            if (!step.param_names.empty()) {
+                // Named :param placeholders
+                spec.params.reserve(step.param_names.size());
+                for (std::size_t pi = 0; pi < step.param_names.size(); ++pi) {
+                    const std::string& pname = step.param_names[pi];
+                    DbValue bound;
+                    if (is_named_map) {
+                        const DbValue* found = lookup_map_value(params, pname);
+                        if (!found) {
+                            return DbResult::failure("SQL_CUSTOM [" + call_name +
+                                                     "] missing named parameter :" + pname);
+                        }
+                        bound = *found;
+                    } else if (pi < positional_args.size()) {
+                        bound = positional_args[pi];
+                    } else {
+                        return DbResult::failure("SQL_CUSTOM [" + call_name +
+                                                 "] missing parameter #" + std::to_string(pi + 1) +
+                                                 " (:" + pname + ")");
+                    }
+
+                    if (const FieldTransform* tf = find_input_transform(
+                            step.input_transforms, static_cast<int>(pi + 1), pname)) {
+                        std::string err;
+                        if (!apply_input_transform(def, *tf, bound, nullptr, err)) {
+                            return DbResult::failure(err);
+                        }
+                    }
+                    spec.params.push_back(std::move(bound));
+                }
+            } else if (!step.input_transforms.empty()) {
+                // Explicit extDB3-style SQLx_INPUTS ordering (allows reusing one input multiple times)
+                spec.params.reserve(step.input_transforms.size());
+                for (const auto& tf : step.input_transforms) {
+                    if (tf.index <= 0 || static_cast<std::size_t>(tf.index) > positional_args.size()) {
+                        return DbResult::failure("SQL_CUSTOM [" + call_name +
+                                                 "] expects input #" + std::to_string(tf.index) +
+                                                 ", got " + std::to_string(positional_args.size()));
+                    }
+                    DbValue bound = positional_args[static_cast<std::size_t>(tf.index - 1)];
+                    std::string err;
+                    if (!apply_input_transform(def, tf, bound, nullptr, err)) {
+                        return DbResult::failure(err);
+                    }
+                    spec.params.push_back(std::move(bound));
+                }
+            } else if (step.positional_count > 0) {
+                // Direct 1-to-1 positional '?' binding without redundant SQL1_INPUTS boilerplate
+                if (positional_args.size() < step.positional_count) {
+                    return DbResult::failure("SQL_CUSTOM [" + call_name + "] expected " +
+                                             std::to_string(step.positional_count) + " inputs, got " +
+                                             std::to_string(positional_args.size()));
+                }
+                spec.params.assign(positional_args.begin(),
+                                   positional_args.begin() + static_cast<std::ptrdiff_t>(step.positional_count));
+            }
+        } else {
+            // Legacy raw $CUSTOM_n$ substitution mode (only used when Prepared Statement = false)
+            std::string sql_str = step.raw_sql;
+            std::string acq_err;
+            auto escape_lease = pool_->acquire(acq_err);
+            for (std::size_t i = 0; i < step.input_transforms.size(); ++i) {
+                const auto& tf = step.input_transforms[i];
+                if (tf.index <= 0 || static_cast<std::size_t>(tf.index) > positional_args.size()) {
+                    return DbResult::failure("SQL_CUSTOM [" + call_name + "] missing raw input #" +
+                                             std::to_string(tf.index));
+                }
+                DbValue bound = positional_args[static_cast<std::size_t>(tf.index - 1)];
+                std::string err;
+                if (!apply_input_transform(def, tf, bound, escape_lease.get(), err)) {
+                    return DbResult::failure(err);
+                }
+                replace_all(sql_str, "$CUSTOM_" + std::to_string(i + 1) + "$", bound.to_plain_string());
+            }
+            spec.sql = std::move(sql_str);
+        }
+
+        batch.push_back(std::move(spec));
+    }
+
+    DbResult res = (batch.size() == 1 && !def.transactional)
+        ? (batch[0].use_prepared
+            ? MariaDBExecutor::execute_prepared(*pool_, batch[0].sql, batch[0].params, def.retries)
+            : MariaDBExecutor::execute_raw(*pool_, batch[0].sql, def.retries))
+        : MariaDBExecutor::execute_batch(*pool_, batch, def.transactional, def.retries);
+
+    if (!res.ok) {
+        if (logger_) {
+            logger_->error("SQL_CUSTOM [" + call_name + "] error: " + res.error);
+        }
+        return res;
+    }
+
+    // Apply output transforms from the last statement (whose result set is returned)
+    std::string out_err;
+    if (!apply_output_transforms(def, def.steps.back(), res, out_err)) {
+        return DbResult::failure(out_err);
+    }
+
+    res.return_as_map = force_map || def.return_as_map;
+    res.include_insert_id = def.return_insert_id;
+    res.insert_id_as_string = def.return_insert_id_string;
+    return res;
+}
+
+DbResult SqlCustomProtocol::execute_legacy_string(const std::string& input_str, bool force_map) {
+    const std::size_t colon = input_str.find(':');
+    const std::string call_name = (colon == std::string::npos) ? input_str : input_str.substr(0, colon);
+
+    bool use_sqf_parser = false;
+    {
+        std::shared_lock<std::shared_mutex> lock(mutex_);
+        auto it = calls_.find(call_name);
+        if (it == calls_.end()) {
+            return DbResult::failure("Error No Custom Call Found: " + call_name);
+        }
+        use_sqf_parser = it->second.input_sqf_parser;
+    }
+
+    DbValue args = DbValue::make_array();
+    if (colon != std::string::npos) {
+        const std::string rest = input_str.substr(colon + 1);
+        if (use_sqf_parser) {
+            auto parsed = SqfLiteralParser::parse(rest);
+            if (!parsed || parsed->type != DbValue::Type::Array) {
+                return DbResult::failure("SQL_CUSTOM [" + call_name + "] invalid SQF array input");
+            }
+            args = std::move(*parsed);
+        } else {
+            const auto parts = split(rest, ':');
+            args.array_val.reserve(parts.size());
+            for (const auto& p : parts) {
+                args.array_val.push_back(DbValue::make_string(p));
+            }
+        }
+    }
+
+    return execute(call_name, args, force_map);
+}
+
+} // namespace extdb4
