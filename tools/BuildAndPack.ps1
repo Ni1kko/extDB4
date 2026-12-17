@@ -102,9 +102,9 @@ Write-Host "Staged extDB4_x64.dll & default configs -> $ModDir\intercept"
 
 # Bundle latest v2.22 intercept_x64.dll and fixed intercept_core.pbo if available locally
 $wdpBridge = Join-Path $ArmaDir '@wdp_server_bridge'
-$wdpInterceptDll = 'C:\Users\Nikko\Github\wdp_intercept\build-win64\bin\Release\intercept_x64.dll'
-if (Test-Path $wdpInterceptDll) {
-    Copy-Item -Force $wdpInterceptDll (Join-Path $ModDir 'intercept_x64.dll')
+$interceptHostDll = 'C:\Users\Nikko\Github\intercept\build-win64\bin\Release\intercept_x64.dll'
+if (Test-Path $interceptHostDll) {
+    Copy-Item -Force $interceptHostDll (Join-Path $ModDir 'intercept_x64.dll')
     Write-Host "Bundled Intercept host v2.22 -> $ModDir\intercept_x64.dll"
 } elseif (Test-Path (Join-Path $wdpBridge 'intercept_x64.dll')) {
     Copy-Item -Force (Join-Path $wdpBridge 'intercept_x64.dll') (Join-Path $ModDir 'intercept_x64.dll')
