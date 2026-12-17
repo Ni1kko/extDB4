@@ -8,8 +8,9 @@
 $ErrorActionPreference = 'Stop'
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $BuildDir = Join-Path $RepoRoot 'build-win64'
-$ModDir = Join-Path $RepoRoot 'rv\@extDB4'
-$AddonSrc = Join-Path $ModDir 'addons\extDB4'
+$AddonSrc = Join-Path $RepoRoot 'addon\extDB4'
+$ConfigSrc = Join-Path $RepoRoot 'addon\config'
+$ModDir = Join-Path $RepoRoot 'release\@extDB4'
 $OutPbo = Join-Path $ModDir 'addons\extDB4.pbo'
 $PboConsole = 'C:\Program Files\PBO Manager v.1.4 beta\PBOConsole.exe'
 
@@ -79,7 +80,7 @@ if (-not $SkipBuild) {
     $cmake = Resolve-CMake
     Write-Host "=== Building extDB4 ($Config, Win64) ==="
     if (-not (Test-Path (Join-Path $BuildDir 'CMakeCache.txt'))) {
-        & $cmake -S $RepoRoot -B $BuildDir -G 'Visual Studio 17 2022' -A x64
+        & $cmake -S $RepoRoot -B $BuildDir -A x64
         if ($LASTEXITCODE -ne 0) { throw "CMake configure failed ($LASTEXITCODE)" }
     }
     & $cmake --build $BuildDir --config $Config --parallel
@@ -91,10 +92,13 @@ if (-not (Test-Path $builtDll)) {
     throw "Built plugin not found: $builtDll"
 }
 
-New-Item -ItemType Directory -Force -Path (Join-Path $ModDir 'intercept') | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $ModDir 'intercept\sql_custom') | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $ModDir 'addons') | Out-Null
+
 Copy-Item -Force $builtDll (Join-Path $ModDir 'intercept\extDB4_x64.dll')
-Write-Host "Copied extDB4_x64.dll -> $ModDir\intercept\extDB4_x64.dll"
+Copy-Item -Force (Join-Path $ConfigSrc 'extdb4-conf.ini') (Join-Path $ModDir 'intercept\extdb4-conf.ini')
+Copy-Item -Force (Join-Path $ConfigSrc 'sql_custom\example.ini') (Join-Path $ModDir 'intercept\sql_custom\example.ini')
+Write-Host "Staged extDB4_x64.dll & default configs -> $ModDir\intercept"
 
 # Bundle latest v2.22 intercept_x64.dll and fixed intercept_core.pbo if available locally
 $wdpBridge = Join-Path $ArmaDir '@wdp_server_bridge'
@@ -112,7 +116,7 @@ if (Test-Path $fixedCorePbo) {
     Write-Host "Bundled Intercept core PBO -> $ModDir\addons\intercept_core.pbo"
 }
 
-# Stage addon with // line comments stripped from SQF files before packing PBO
+# Stage addon source with // line comments stripped from SQF files before packing PBO
 if (Test-Path $PboConsole) {
     $stageRoot = Join-Path $env:TEMP ('extdb4_pbo_stage_' + [Guid]::NewGuid().ToString('N'))
     $stageAddon = Join-Path $stageRoot 'extDB4'
@@ -152,4 +156,17 @@ if ($DeployToArma) {
         Copy-Item -Force (Join-Path $ModDir 'addons\intercept_core.pbo') (Join-Path $targetMod 'addons\intercept_core.pbo')
     }
     Write-Host "Deployed @extDB4 -> $targetMod"
+
+    # Keep combined @wdp_server_bridge copies in sync if present (warn if Arma 3 currently holds the file open)
+    foreach ($rel in @('intercept\extDB4_x64.dll', 'addons\extDB4.pbo')) {
+        $dst = Join-Path $wdpBridge $rel
+        if (Test-Path $dst) {
+            try {
+                Copy-Item -Force (Join-Path $ModDir $rel) $dst
+                Write-Host "Synced $rel -> $wdpBridge"
+            } catch {
+                Write-Warning "Skipped syncing $dst (in use by running Arma 3 process)."
+            }
+        }
+    }
 }

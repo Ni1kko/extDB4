@@ -15,6 +15,6 @@ out/
 
 # Runtime logs & local config overrides
 logs/
-rv/@extDB4/intercept/logs/
-rv/@extDB4/intercept/extdb4-conf-*.ini
+release/@extDB4/intercept/logs/
+release/@extDB4/intercept/extdb4-conf-*.ini
 *.log

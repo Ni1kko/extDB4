@@ -2,12 +2,40 @@
 
 **extDB4** is a modern, self-contained C++17 native Arma 3 Intercept database plugin for **MariaDB / MySQL** targeting **Windows x64** and **Linux x64**.
 
+### Repository Structure
+
+```text
+extDB4/
+├── extension/              # C++17 native plugin & test suite source + CMake
+│   ├── CMakeLists.txt
+│   └── src/
+│       ├── core/           # Value model, INI parser, logger, thread pool, MD5/BEGUID
+│       ├── mariadb/        # Connection pool & dynamic prepared statement engine
+│       ├── protocols/      # SQL_CUSTOM engine & unified protocol manager
+│       ├── intercept/      # Arma 3 Intercept v2.22 bindings & SQF converters
+│       └── tests/          # Standalone native unit + live MariaDB integration suite
+├── addon/                  # Clean Arma 3 SQF addon source, default configs & SQL schema
+│   ├── extDB4/             # Unpacked PBO source (config.cpp, fn_preInit.sqf, scripts/)
+│   ├── config/             # Example extdb4-conf.ini & sql_custom/example.ini
+│   └── sql/                # Ready-to-import test database schema
+├── examples/
+│   └── mpmissions/         # Sample Arma 3 test mission (template.Stratis)
+├── release/
+│   └── @extDB4/            # Ready-to-deploy Arma 3 mod folder (packed PBOs + DLLs + configs)
+├── submodules/             # intercept (v2.22) & mariadb-connector-c (v3.4.12)
+├── tools/
+│   └── BuildAndPack.ps1    # Build, strip // comments, pack PBO & deploy to Arma 3
+└── CMakeLists.txt          # Root CMake entrypoint
+```
+
+---
+
 ### What Changed in v2.0
-- **Zero `tbbmalloc.dll` / Zero Boost:** Removed Intel TBB4 and the 100+ submodule Boost tree completely. Uses native C++17 (`std::filesystem`, `std::thread`, `std::chrono`, `std::random`), a clean native INI parser, and statically linked **MariaDB Connector/C v3.4.12** (with built-in auth plugins & OS Schannel/OpenSSL TLS). One single binary (`extDB4_x64.dll` / `extDB4_x64.so`) with no external runtime DLLs.
-- **Native Intercept v2.22 Types (No 10 KB Cap, No `call compile` RCE):** Queries accept and return real SQF `Array`, `HashMap`, `String`, `Scalar`, `Bool`, and `objNull` values directly—eliminating extDB3's 10 KB string buffer ceiling, multipart chunk loops, colon-splitting breakage, and `call compile` code-injection vectors.
+- **Zero `tbbmalloc.dll` / Zero Boost:** Removed Intel TBB4 and the 100+ submodule Boost tree completely. Uses native C++17 (`std::filesystem`, `std::thread`, `std::chrono`, `std::random`), a native INI parser, and statically linked **MariaDB Connector/C v3.4.12** (built-in auth plugins & OS Schannel/OpenSSL TLS). One single binary (`extDB4_x64.dll` / `extDB4_x64.so`) with no external runtime DLLs.
+- **Native Intercept Types (No 10 KB Cap, No `call compile` RCE):** Accepts and returns real SQF `Array`, `HashMap` (allocated directly through Arma's own `createHashMapFromArray` / `keys` / `values` engine operators for full ABI safety across Arma 3 builds), `String`, `Scalar`, `Bool`, and `objNull`.
 - **64-bit Precision Protection:** Automatically preserves `BIGINT` values beyond Arma 3's exact 32-bit float range (`> 16,777,216`, e.g. SteamID64) as strings so IDs never corrupt.
-- **Overhauled `SQL_CUSTOM`:** Real `MYSQL_STMT` prepared statements with dynamic `LONGTEXT` / `MEDIUMTEXT` / `JSON` fetching, `:named` placeholders (plus `?` positional and legacy `SQL1_1`/`SQL1_INPUTS` extDB3 compatibility), column-name or index output transforms (`gear-sqf`, `admin-bool`, `steamid-beguid`), safe non-executing SQF literal parsing, and atomic multi-statement `Transaction = true`.
-- **True Non-Blocking Async Callbacks:** `dbAsync` / `dbAsyncMap` execute on the C++ worker pool and invoke your SQF callback cleanly on `on_frame` on the Arma main thread.
+- **Overhauled `SQL_CUSTOM`:** Real `MYSQL_STMT` prepared statements with dynamic `LONGTEXT` / `MEDIUMTEXT` / `JSON` fetching, `:named` placeholders (plus `?` positional and legacy extDB3 `SQL1_1`/`SQL1_INPUTS` compatibility), column-name or index output transforms (`gear-sqf`, `admin-bool`, `steamid-beguid`), safe non-executing SQF literal parsing, and atomic multi-statement `Transaction = true`.
+- **True Non-Blocking Async Callbacks:** `dbAsync` / `dbAsyncMap` run off the main thread and invoke your SQF callback on `on_frame` on the Arma main thread.
 
 ---
 
@@ -41,18 +69,19 @@ git clone --recurse-submodules https://github.com/Ni1kko/extDB4.git
 cd extDB4
 ```
 
-**Windows x64 (MSVC 2022):**
+**Windows x64:**
 ```powershell
-cmake -S . -B build-win64 -G "Visual Studio 17 2022" -A x64
+cmake -S . -B build-win64 -A x64
 cmake --build build-win64 --config Release --parallel
-# Output: build-win64/bin/Release/extDB4_x64.dll & extdb4_tests.exe
+# Or build + pack PBO + deploy to Arma 3 in one step:
+.\tools\BuildAndPack.ps1 -DeployToArma
 ```
 
-**Linux x64 (GCC / Clang):**
+**Linux x64:**
 ```bash
 cmake -S . -B build-linux64 -DCMAKE_BUILD_TYPE=Release
 cmake --build build-linux64 --parallel
-# Output: build-linux64/bin/extDB4_x64.so & extdb4_tests
+# Output: build-linux64/bin/extDB4_x64.so & build-linux64/bin/extdb4_tests
 ```
 
 **Run Automated Native + Live MariaDB Test Suite:**
