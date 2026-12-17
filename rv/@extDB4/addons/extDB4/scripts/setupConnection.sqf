@@ -61,7 +61,9 @@ try {
         uiNamespace setVariable ["extdb_var_database_profiles", _connectedProfiles];
         uiNamespace setVariable [_preparedVariable, compileFinal str _isCustom];
         uiNamespace setVariable [_protocolNameVariable, compileFinal str _protocolName];
-        uiNamespace setVariable [_lockVariable, compileFinal str _databaseLockKey];
+        if (isNil { uiNamespace getVariable _lockVariable }) then {
+            uiNamespace setVariable [_lockVariable, compileFinal str _databaseLockKey];
+        };
         uiNamespace setVariable [_connectedVariable, compileFinal str _isConnected];
         [format ["Database #%1 ready (%2 -> %3)", _connectedProfilesCount, _profileName, _storeKey]] call ExtDB4_fnc_log;
     };

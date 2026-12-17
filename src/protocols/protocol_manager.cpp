@@ -540,7 +540,7 @@ DbResult ExtEngine::run_protocol_query(const std::string& protocol_name, const s
         }
         const std::time_t now = std::time(nullptr);
         const std::tm tm = safe_localtime(now);
-        char ts[32];
+        char ts[64];
         std::snprintf(ts, sizeof(ts), "%04d-%02d-%02d %02d:%02d:%02d",
             tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
         f << "[" << ts << "] " << query_or_call << "\n";

@@ -3,7 +3,11 @@
 #include "core/db_value.hpp"
 #include "protocols/protocol_manager.hpp"
 
+#ifndef INTERCEPT_NO_SQF
+#define INTERCEPT_NO_SQF
+#endif
 #include <intercept.hpp>
+#include <client/sqf/core.hpp>
 
 namespace extdb4 {
 

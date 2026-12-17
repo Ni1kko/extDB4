@@ -22,7 +22,6 @@ binarizationWanted=0;
 sourceName="template";
 addons[]=
 {
-	"extDB4",
 	"A3_Characters_F",
 	"A3_Weapons_F"
 };
@@ -30,20 +29,15 @@ class AddonsMetaData
 {
 	class List
 	{
-		items=3;
+		items=2;
 		class Item0
-		{
-			className="extDB4";
-			name="extDB4";
-		};
-		class Item1
 		{
 			className="A3_Characters_F";
 			name="Arma 3 Alpha - Characters and Clothing";
 			author="Bohemia Interactive";
 			url="https://www.arma3.com";
 		};
-		class Item2
+		class Item1
 		{
 			className="A3_Weapons_F";
 			name="Arma 3 Alpha - Weapons and Accessories";
@@ -675,7 +669,7 @@ class Mission
 					};
 					id=68;
 					type="B_soldier_AAA_F";
-					atlOffset=-4.7683716e-007;
+					atlOffset=-4.7683716e-07;
 					class CustomAttributes
 					{
 						class Attribute0
@@ -712,7 +706,7 @@ class Mission
 			{
 			};
 			id=67;
-			atlOffset=-4.7683716e-007;
+			atlOffset=-4.7683716e-07;
 		};
 		class Item9
 		{
@@ -809,7 +803,7 @@ class Mission
 					};
 					id=72;
 					type="B_soldier_AAA_F";
-					atlOffset=-9.5367432e-007;
+					atlOffset=-9.5367432e-07;
 					class CustomAttributes
 					{
 						class Attribute0
@@ -846,7 +840,7 @@ class Mission
 			{
 			};
 			id=71;
-			atlOffset=-9.5367432e-007;
+			atlOffset=-9.5367432e-07;
 		};
 		class Item11
 		{
@@ -1075,7 +1069,7 @@ class Mission
 					};
 					id=80;
 					type="B_soldier_AAA_F";
-					atlOffset=-4.7683716e-007;
+					atlOffset=-4.7683716e-07;
 					class CustomAttributes
 					{
 						class Attribute0
@@ -1112,7 +1106,7 @@ class Mission
 			{
 			};
 			id=79;
-			atlOffset=-4.7683716e-007;
+			atlOffset=-4.7683716e-07;
 		};
 		class Item15
 		{
@@ -1209,7 +1203,7 @@ class Mission
 					};
 					id=84;
 					type="B_soldier_AAA_F";
-					atlOffset=4.7683716e-007;
+					atlOffset=4.7683716e-07;
 					class CustomAttributes
 					{
 						class Attribute0
@@ -1246,7 +1240,7 @@ class Mission
 			{
 			};
 			id=83;
-			atlOffset=4.7683716e-007;
+			atlOffset=4.7683716e-07;
 		};
 	};
 };

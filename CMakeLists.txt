@@ -113,10 +113,21 @@ if(EXTDB4_BUILD_PLUGIN)
         "${INTERCEPT_CLIENT_DIR}/headers/client/sqf"
     )
 
-    file(GLOB INTERCEPT_CLIENT_SOURCES
-        "${INTERCEPT_CLIENT_DIR}/intercept/client/*.cpp"
-        "${INTERCEPT_CLIENT_DIR}/intercept/client/sqf/*.cpp"
-        "${INTERCEPT_CLIENT_DIR}/intercept/shared/*.cpp"
+    # Compile only the minimal Intercept client runtime + core SQF helpers needed by extDB4
+    # (avoids GCC 15 issues in unused upstream multiplayer/inventory/vehicles wrappers and shrinks binary size)
+    set(INTERCEPT_CLIENT_SOURCES
+        "${INTERCEPT_CLIENT_DIR}/intercept/client/client.cpp"
+        "${INTERCEPT_CLIENT_DIR}/intercept/client/eventhandlers.cpp"
+        "${INTERCEPT_CLIENT_DIR}/intercept/client/pointers.cpp"
+        "${INTERCEPT_CLIENT_DIR}/intercept/client/sqf/common_helpers.cpp"
+        "${INTERCEPT_CLIENT_DIR}/intercept/client/sqf/core.cpp"
+        "${INTERCEPT_CLIENT_DIR}/intercept/shared/client_types.cpp"
+        "${INTERCEPT_CLIENT_DIR}/intercept/shared/containers.cpp"
+        "${INTERCEPT_CLIENT_DIR}/intercept/shared/types.cpp"
+    )
+    set_source_files_properties(
+        "${INTERCEPT_CLIENT_DIR}/intercept/client/eventhandlers.cpp"
+        PROPERTIES COMPILE_DEFINITIONS INTERCEPT_NO_SQF
     )
 
     if(CMAKE_SIZEOF_VOID_P EQUAL 8)
@@ -170,6 +181,9 @@ if(EXTDB4_BUILD_PLUGIN)
             -std=c++17
             -fPIC
             -fpermissive
+            -include cstdint
+            -Wno-attributes
+            -Wno-deprecated-declarations
             $<$<CONFIG:Release>:-O2>
         )
         target_link_options(${EXTDB4_TARGET_NAME} PRIVATE
