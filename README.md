@@ -2,6 +2,8 @@
 
 **extDB4** is a modern, self-contained C++17 native Arma 3 Intercept database plugin for **MariaDB / MySQL** targeting **Windows x64** and **Linux x64**.
 
+> **Documentation:** Browse the complete **[extDB4 GitHub Wiki](https://github.com/Ni1kko/extDB4/wiki)** (version-controlled in [`docs/wiki/`](docs/wiki/Home.md)) for installation guides, native SQF API reference, `SQL` / `SQL_CUSTOM` / `LOG` protocols, configuration reference, data types & 64-bit SteamID handling, legacy extDB3 migration, and troubleshooting.
+
 ### Repository Structure
 
 ```text
@@ -18,13 +20,16 @@ extDB4/
 │   ├── extDB4/             # Unpacked PBO source (config.cpp, fn_preInit.sqf, scripts/)
 │   ├── config/             # Example extdb4-conf.ini & sql_custom/example.ini
 │   └── sql/                # Ready-to-import test database schema
+├── docs/
+│   └── wiki/               # Full GitHub Wiki documentation source (auto-synced via Actions)
 ├── examples/
 │   └── mpmissions/         # Sample Arma 3 test mission (template.Stratis)
 ├── release/
 │   └── @extDB4/            # Ready-to-deploy Arma 3 mod folder (packed PBOs + DLLs + configs)
 ├── submodules/             # intercept (v2.22) & mariadb-connector-c (v3.4.12)
 ├── tools/
-│   └── BuildAndPack.ps1    # Build, strip // comments, pack PBO & deploy to Arma 3
+│   ├── BuildAndPack.ps1    # Build, strip // comments, pack PBO & deploy to Arma 3
+│   └── PublishWiki.ps1     # Push docs/wiki/*.md directly to GitHub Wiki
 └── CMakeLists.txt          # Root CMake entrypoint
 ```
 
