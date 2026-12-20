@@ -4,35 +4,6 @@
 
 > **Documentation:** Browse the complete **[extDB4 GitHub Wiki](https://github.com/Ni1kko/extDB4/wiki)** (version-controlled in [`docs/wiki/`](docs/wiki/Home.md)) for installation guides, native SQF API reference, `SQL` / `SQL_CUSTOM` / `LOG` protocols, configuration reference, data types & 64-bit SteamID handling, legacy extDB3 migration, and troubleshooting.
 
-### Repository Structure
-
-```text
-extDB4/
-├── extension/              # C++17 native plugin & test suite source + CMake
-│   ├── CMakeLists.txt
-│   └── src/
-│       ├── core/           # Value model, INI parser, logger, thread pool, MD5/BEGUID
-│       ├── mariadb/        # Connection pool & dynamic prepared statement engine
-│       ├── protocols/      # SQL_CUSTOM engine & unified protocol manager
-│       ├── intercept/      # Arma 3 Intercept v2.22 bindings & SQF converters
-│       └── tests/          # Standalone native unit + live MariaDB integration suite
-├── addon/                  # Clean Arma 3 SQF addon source, default configs & SQL schema
-│   ├── extDB4/             # Unpacked PBO source (config.cpp, fn_preInit.sqf, scripts/)
-│   ├── config/             # Example extdb4-conf.ini & sql_custom/example.ini
-│   └── sql/                # Ready-to-import test database schema
-├── docs/
-│   └── wiki/               # Full GitHub Wiki documentation source (auto-synced via Actions)
-├── examples/
-│   └── mpmissions/         # Sample Arma 3 test mission (template.Stratis)
-├── release/
-│   └── @extDB4/            # Ready-to-deploy Arma 3 mod folder (packed PBOs + DLLs + configs)
-├── submodules/             # intercept (v2.22) & mariadb-connector-c (v3.4.12)
-├── tools/
-│   ├── BuildAndPack.ps1    # Build, strip // comments, pack PBO & deploy to Arma 3
-│   └── PublishWiki.ps1     # Push docs/wiki/*.md directly to GitHub Wiki
-└── CMakeLists.txt          # Root CMake entrypoint
-```
-
 ---
 
 ### What Changed in v2.0
